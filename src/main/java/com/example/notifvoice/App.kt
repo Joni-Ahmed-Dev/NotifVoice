@@ -181,7 +181,9 @@ class MainActivity : Activity() {
         }
         fun showVolume() {
             volumeLabel.text = "গলার আওয়াজ: ${volumeBar.progress}% " +
-                "(ফোনের নোটিফিকেশন ভলিউম যাই থাকুক, সর্বোচ্চ আওয়াজের এই শতাংশই বাজবে)"
+                "(ফোনের ভলিউম যাই থাকুক, সর্বোচ্চ আওয়াজের এই শতাংশই বাজবে। " +
+                "ব্লুটুথ কানেক্ট থাকলে ইউটিউবের মতো মিডিয়া সাউন্ডে বাজবে, " +
+                "ব্লুটুথ বন্ধ হলে আগের মতো রিংটোন সাউন্ডে ফিরে যাবে)"
         }
         showVolume()
         volumeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -627,17 +629,35 @@ object Speaker {
     /** ফোনের ভয়েস ব্যাকআপ হিসেবে আছে কি না। */
     fun allowPhone(ctx: Context): Boolean = 'p' in planOf(ctx)
 
-    /** সবসময় রিংটোন স্ট্রিমে বাজে (রিংটোন স্লাইডার মানে, মিডিয়ার সাথে সম্পর্ক নেই)। */
-    fun outAttrs(@Suppress("UNUSED_PARAMETER") ctx: Context): AudioAttributes {
-        return AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
+    /**
+     * ব্লুটুথ অডিও ডিভাইস কানেক্ট থাকলে ইউটিউবের মতো মিডিয়া সাউন্ডে বাজে,
+     * না থাকলে আগের মতোই রিংটোন স্ট্রিমে। প্রতিবার বাজানোর সময় যাচাই হয়,
+     * তাই ব্লুটুথ বন্ধ হলেই নিজে থেকে আগের আচরণে ফিরে যায়।
+     */
+    fun outAttrs(ctx: Context): AudioAttributes {
+        return if (btConnected(ctx)) {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+        } else {
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        }
     }
 
-    /** রিংটোন সাইলেন্ট/ভাইব্রেট মোডে বা রিংটোন ভলিউম শূন্য হলে true: তখন কিছুই পড়া হবে না। */
+    /**
+     * বাজানো বন্ধ থাকলে true: তখন কিছুই পড়া হবে না, API-ও ডাকা হবে না।
+     * ব্লুটুথ মোডে মিডিয়া ভলিউম শূন্য হলে বন্ধ (রিংটোন সাইলেন্ট থাকলেও চলবে)।
+     * ব্লুটুথ ছাড়া আগের নিয়ম: রিংটোন সাইলেন্ট/ভাইব্রেট বা ভলিউম শূন্য হলে বন্ধ।
+     */
     fun isMuted(ctx: Context): Boolean {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (btConnected(ctx)) {
+            return am.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+        }
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return true
         return am.getStreamVolume(AudioManager.STREAM_RING) == 0
     }
@@ -647,7 +667,8 @@ object Speaker {
 
     /**
      * সেটিংসের শতাংশকে এমন gain-এ বদলায় যাতে আওয়াজটা সর্বোচ্চ আওয়াজের
-     * ওই শতাংশই থাকে, ফোনের রিং/নোটিফিকেশন ভলিউম যত বেশিই থাকুক না কেন।
+     * ওই শতাংশই থাকে, ফোনের ভলিউম যত বেশিই থাকুক না কেন।
+     * ব্লুটুথ মোডে হিসাবটা মিডিয়া ভলিউমের সাথে, নইলে রিং ভলিউমের সাথে।
      * ফোনের ভলিউম সেট করা শতাংশের চেয়ে কম থাকলে gain ১-এ আটকে থাকে,
      * তখন আওয়াজ ফোনের ভলিউমের চেয়ে বেশি হতে পারে না।
      */
@@ -656,8 +677,10 @@ object Speaker {
         val pct = prefs.getInt("voiceVolume", DEFAULT_VOICE_VOLUME).coerceIn(0, 100)
         val desired = pct / 100f
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val cur = am.getStreamVolume(AudioManager.STREAM_RING)
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+        val stream = if (btConnected(ctx)) AudioManager.STREAM_MUSIC
+            else AudioManager.STREAM_RING
+        val cur = am.getStreamVolume(stream)
+        val max = am.getStreamMaxVolume(stream)
         if (cur <= 0 || max <= 0) return 0f
         val streamFraction = cur.toFloat() / max.toFloat()
         return minOf(1f, desired / streamFraction)
@@ -693,11 +716,21 @@ object Speaker {
         ed.apply()
     }
 
+    /**
+     * ব্লুটুথ অডিও আউটপুট ডিভাইস কানেক্ট আছে কি না। শুধু ব্লুটুথ অন থাকলেই
+     * হবে না, কানে শোনার ডিভাইসটা সত্যিই কানেক্ট থাকতে হবে। ডিভাইসের নাম
+     * পড়া হয় না, তাই আলাদা ব্লুটুথ অনুমতি লাগে না।
+     */
+    fun btConnected(ctx: Context): Boolean = btDevice(ctx) != null
+
     /** ব্লুটুথ আউটপুট থাকলে সেটা (শুধু ব্লুটুথে পাঠানোর চেষ্টা), নইলে null। */
     private fun btDevice(ctx: Context): AudioDeviceInfo? {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                (Build.VERSION.SDK_INT >= 28 &&
+                    it.type == AudioDeviceInfo.TYPE_HEARING_AID) ||
                 (Build.VERSION.SDK_INT >= 31 &&
                     (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                         it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
@@ -1123,10 +1156,13 @@ class NotifVoiceService : NotificationListenerService() {
             return
         }
 
-        // রিংটোন সাইলেন্ট বা ভলিউম শূন্য হলে কিছুই পড়া হবে না (API-ও ডাকা হবে না)
+        // বাজানো বন্ধ থাকলে কিছুই পড়া হবে না (API-ও ডাকা হবে না):
+        // ব্লুটুথে মিডিয়া ভলিউম শূন্য, নইলে রিংটোন সাইলেন্ট/ভলিউম শূন্য
         if (Speaker.isMuted(this)) {
             val t = SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date())
-            saveLog("$t  অ্যাপ: ${sbn.packageName}\nবার্তা: ${message.take(100)}\nফলাফল: রিংটোন সাইলেন্ট/ভলিউম শূন্য, তাই পড়া হয়নি")
+            val why = if (Speaker.btConnected(this)) "মিডিয়া ভলিউম শূন্য"
+                else "রিংটোন সাইলেন্ট/ভলিউম শূন্য"
+            saveLog("$t  অ্যাপ: ${sbn.packageName}\nবার্তা: ${message.take(100)}\nফলাফল: $why, তাই পড়া হয়নি")
             return
         }
 
