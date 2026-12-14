@@ -723,18 +723,42 @@ object Speaker {
      */
     fun btConnected(ctx: Context): Boolean = btDevice(ctx) != null
 
-    /** ব্লুটুথ আউটপুট থাকলে সেটা (শুধু ব্লুটুথে পাঠানোর চেষ্টা), নইলে null। */
+    /**
+     * মিডিয়া বাজাতে পারে এমন ব্লুটুথ আউটপুট থাকলে সেটা, নইলে null।
+     * SCO (কল অডিও) এখানে ধরা হয় না: SCO সংযোগ চালু না থাকলে ওই পথে
+     * মিডিয়া পাঠালে কোনো শব্দ হয় না, আর হেডসেট কানেক্ট থাকলে A2DP-র
+     * পাশাপাশি SCO ডিভাইসটাও তালিকায় থাকে। অগ্রাধিকার A2DP, তারপর
+     * BLE হেডসেট/স্পিকার, শেষে হিয়ারিং এইড।
+     */
     private fun btDevice(ctx: Context): AudioDeviceInfo? {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                (Build.VERSION.SDK_INT >= 28 &&
-                    it.type == AudioDeviceInfo.TYPE_HEARING_AID) ||
-                (Build.VERSION.SDK_INT >= 31 &&
-                    (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                        it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+        val outs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val order = ArrayList<Int>()
+        order.add(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+        if (Build.VERSION.SDK_INT >= 31) {
+            order.add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+            order.add(AudioDeviceInfo.TYPE_BLE_SPEAKER)
         }
+        if (Build.VERSION.SDK_INT >= 28) order.add(AudioDeviceInfo.TYPE_HEARING_AID)
+        for (type in order) {
+            val dev = outs.firstOrNull { it.type == type }
+            if (dev != null) return dev
+        }
+        return null
+    }
+
+    /** লগের জন্য এক লাইন: মোড, স্লাইডার, স্ট্রিম ভলিউম আর gain। */
+    fun diag(ctx: Context): String {
+        val prefs = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        val pct = prefs.getInt("voiceVolume", DEFAULT_VOICE_VOLUME).coerceIn(0, 100)
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val bt = btConnected(ctx)
+        val stream = if (bt) AudioManager.STREAM_MUSIC else AudioManager.STREAM_RING
+        val cur = am.getStreamVolume(stream)
+        val max = am.getStreamMaxVolume(stream)
+        val gain = String.format(Locale.US, "%.2f", voiceGain(ctx))
+        return "মোড: ${if (bt) "ব্লুটুথ মিডিয়া" else "রিংটোন"}, " +
+            "গলার আওয়াজ $pct%, ভলিউম $cur/$max, gain $gain"
     }
 
     /**
@@ -1030,8 +1054,9 @@ object Speaker {
             .setBufferSizeInBytes(maxOf(minBuf, 4096))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        val dev = btDevice(ctx)
-        if (dev != null) track.setPreferredDevice(dev)
+        // কোনো ডিভাইস জোর করে বসানো হয় না: ব্লুটুথ মোডে Android নিজেই
+        // ইউটিউবের মতো মিডিয়া রুট বেছে নেয়। SCO ডিভাইস জোর করে বসালে
+        // SCO সংযোগ ছাড়া পুরো শব্দটাই নীরব হয়ে যায়।
         track.setVolume(voiceGain(ctx))
         try {
             track.play()
@@ -1197,6 +1222,7 @@ class NotifVoiceService : NotificationListenerService() {
 
         playPool.execute {
             var result: String
+            val diag = Speaker.diag(this)
             try {
                 if (fut == null) {
                     speakPhone(message)
@@ -1225,7 +1251,7 @@ class NotifVoiceService : NotificationListenerService() {
             }
             val time = SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date())
             saveLog(
-                "$time  অ্যাপ: $pkg\nবার্তা: ${message.take(100)}\nফলাফল: $result"
+                "$time  অ্যাপ: $pkg\nবার্তা: ${message.take(100)}\nফলাফল: $result\n$diag"
             )
         }
     }
