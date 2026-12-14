@@ -28,6 +28,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -172,6 +173,26 @@ class MainActivity : Activity() {
         }
         appsSummary = TextView(this).apply { textSize = 14f }
 
+        val volumeLabel = label("")
+        val volumeBar = SeekBar(this).apply {
+            max = 100
+            progress = prefs.getInt("voiceVolume", Speaker.DEFAULT_VOICE_VOLUME)
+                .coerceIn(0, 100)
+        }
+        fun showVolume() {
+            volumeLabel.text = "গলার আওয়াজ: ${volumeBar.progress}% " +
+                "(ফোনের নোটিফিকেশন ভলিউম যাই থাকুক, সর্বোচ্চ আওয়াজের এই শতাংশই বাজবে)"
+        }
+        showVolume()
+        volumeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                showVolume()
+                prefs.edit().putInt("voiceVolume", value).apply()
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+
         val accessBtn = Button(this).apply {
             text = "১. নোটিফিকেশন অ্যাক্সেস চালু করুন"
             setOnClickListener {
@@ -197,6 +218,7 @@ class MainActivity : Activity() {
                 }
                 ed.putString("model", modelBox.text.toString().trim())
                 ed.putString("voice", voiceBox.selectedItem.toString())
+                ed.putInt("voiceVolume", volumeBar.progress)
                 ed.putInt("lastSlot", 1)
                 ed.apply()
                 Toast.makeText(this@MainActivity, "সেভ হয়েছে", Toast.LENGTH_SHORT).show()
@@ -307,6 +329,8 @@ class MainActivity : Activity() {
         root.addView(modelBox)
         root.addView(label("Gemini ভয়েস"))
         root.addView(voiceBox)
+        root.addView(volumeLabel)
+        root.addView(volumeBar)
         root.addView(label("কোন অ্যাপের নোটিফিকেশন পড়া হবে"))
         root.addView(appsSummary)
         root.addView(accessBtn)
@@ -412,7 +436,7 @@ class MainActivity : Activity() {
             if (st == TextToSpeech.SUCCESS) {
                 engine?.setAudioAttributes(Speaker.outAttrs(this))
                 engine?.language = Locale("bn", "BD")
-                engine?.speak(msg, TextToSpeech.QUEUE_FLUSH, null, "t")
+                engine?.speak(msg, TextToSpeech.QUEUE_FLUSH, Speaker.ttsParams(this), "t")
             }
         }
     }
@@ -616,6 +640,34 @@ object Speaker {
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return true
         return am.getStreamVolume(AudioManager.STREAM_RING) == 0
+    }
+
+    /** গলার আওয়াজের ডিফল্ট শতাংশ (সর্বোচ্চ আওয়াজের শতাংশ)। */
+    const val DEFAULT_VOICE_VOLUME = 40
+
+    /**
+     * সেটিংসের শতাংশকে এমন gain-এ বদলায় যাতে আওয়াজটা সর্বোচ্চ আওয়াজের
+     * ওই শতাংশই থাকে, ফোনের রিং/নোটিফিকেশন ভলিউম যত বেশিই থাকুক না কেন।
+     * ফোনের ভলিউম সেট করা শতাংশের চেয়ে কম থাকলে gain ১-এ আটকে থাকে,
+     * তখন আওয়াজ ফোনের ভলিউমের চেয়ে বেশি হতে পারে না।
+     */
+    fun voiceGain(ctx: Context): Float {
+        val prefs = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        val pct = prefs.getInt("voiceVolume", DEFAULT_VOICE_VOLUME).coerceIn(0, 100)
+        val desired = pct / 100f
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val cur = am.getStreamVolume(AudioManager.STREAM_RING)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+        if (cur <= 0 || max <= 0) return 0f
+        val streamFraction = cur.toFloat() / max.toFloat()
+        return minOf(1f, desired / streamFraction)
+    }
+
+    /** ফোনের TTS-এর জন্য একই gain, Bundle আকারে। */
+    fun ttsParams(ctx: Context): Bundle {
+        return Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, voiceGain(ctx))
+        }
     }
 
     /** ব্যবহারের হিসাব রাখা: দিনের হিসাব আর গত ১ মিনিটের হিসাব। */
@@ -947,6 +999,7 @@ object Speaker {
             .build()
         val dev = btDevice(ctx)
         if (dev != null) track.setPreferredDevice(dev)
+        track.setVolume(voiceGain(ctx))
         try {
             track.play()
             track.write(padded, 0, padded.size)
@@ -1207,7 +1260,7 @@ class NotifVoiceService : NotificationListenerService() {
         engine.setAudioAttributes(Speaker.outAttrs(this))
         val latch = CountDownLatch(1)
         ttsDone = latch
-        val r = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nv")
+        val r = engine.speak(text, TextToSpeech.QUEUE_FLUSH, Speaker.ttsParams(this), "nv")
         if (r != TextToSpeech.SUCCESS) return
         latch.await(30, TimeUnit.SECONDS)
     }
